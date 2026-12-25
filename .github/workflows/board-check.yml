@@ -1,0 +1,25 @@
+name: Check standalone job cards
+on:
+  push:
+    branches: ['codex/jobs-*']
+permissions: {contents: read}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: node --test test_observation.mjs
+      - run: node --check standalone-ui.mjs
+      - name: Parse the live board module
+        shell: python
+        run: |
+          from pathlib import Path
+          import re,subprocess
+          scripts=re.findall('<script[^>]*type=["\\x27]?module[^>]*>(.*?)</script>',Path('index.html').read_text(),re.S)
+          assert scripts
+          for script in scripts:
+              subprocess.run(['node','--input-type=module','--check'],input=script,text=True,check=True)

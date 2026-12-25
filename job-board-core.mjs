@@ -1,6 +1,6 @@
 // Shared behavior for all four standalone boards and ABET jobs modules.
 // Country classification uses stated location evidence, never company headquarters.
-export const JOB_BOARD_VERSION = '2026-11-10.1'
+export const JOB_BOARD_VERSION = '2026-12-25.1'
 export const RESULT_COUNTS = Object.freeze([100, 200, 500, 'all'])
 export const DEFAULT_JOB_FILTERS = Object.freeze({ status: 'active', sort: 'newest', includeInternational: false, limit: 100 })
 
@@ -15,6 +15,13 @@ export function postedLabel(value) {
   return stamp === null ? 'Date not provided' : new Date(stamp).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })
 }
 
+// The clubs a job is shown under. An owner of two clubs runs one careers site, so one stored job can belong to
+// two teams (team_jobs.teams). Without that list it is the single team/league/logo of the row.
+export function jobTeams(job) {
+  if (Array.isArray(job?.teams) && job.teams.some((t) => t && t.team)) return job.teams.filter((t) => t && t.team)
+  return job?.team ? [{ league: job.league, team: job.team, logo: job.logo_url }] : []
+}
+
 export function compareJobs(a, b, sort = 'newest') {
   if (sort === 'newest' || sort === 'oldest') {
     const av = postedTime(a.posted_at), bv = postedTime(b.posted_at)
@@ -25,7 +32,9 @@ export function compareJobs(a, b, sort = 'newest') {
     if (av !== null && bv !== null && av !== bv) return sort === 'oldest' ? av - bv : bv - av
   } else {
     const key = ['company', 'title', 'location'].includes(sort) ? sort : 'title'
-    const cmp = String(a[key] || '').localeCompare(String(b[key] || ''), undefined, { sensitivity: 'base', numeric: true })
+    // "Company A-Z" sorts by the team a job is shown under; tables without teams sort by company as before
+    const value = (job) => String((key === 'company' ? job.team || job.company : job[key]) || '')
+    const cmp = value(a).localeCompare(value(b), undefined, { sensitivity: 'base', numeric: true })
     if (cmp) return cmp
   }
   return String(a.company || a.team || '').localeCompare(String(b.company || b.team || '')) || String(a.title || '').localeCompare(String(b.title || '')) || String(a.id ?? a.url ?? '').localeCompare(String(b.id ?? b.url ?? ''), undefined, { numeric: true })
@@ -66,16 +75,18 @@ export function filterJobs(rows, options = {}, applied = (job) => job.applied ==
   const opts = { ...DEFAULT_JOB_FILTERS, ...options }
   const search = String(opts.search || '').trim().toLowerCase()
   return rows.filter((job) => {
+    if (opts.status === 'unconfirmed' && !['unconfirmed','retention_hold'].includes(job.opening_state)) return false
     if (opts.status === 'active' && job.is_active !== true) return false
     if (['closed', 'inactive'].includes(opts.status) && job.is_active !== false) return false
     if (opts.status === 'applied' && !applied(job)) return false
     if (!opts.includeInternational && jobGeography(job) !== 'us') return false
-    if (opts.company && !String(job.company || job.team || '').toLowerCase().includes(opts.company.toLowerCase())) return false
+    // the employer box finds a sports-team job by its team name or by its owner's name
+    if (opts.company && ![job.company || job.team, ...jobTeams(job).map((t) => t.team)].join(' ').toLowerCase().includes(opts.company.toLowerCase())) return false
     if (opts.location && !String(job.location || '').toLowerCase().includes(opts.location.toLowerCase())) return false
-    if (opts.league && job.league !== opts.league) return false
+    if (opts.league && !(jobTeams(job).length ? jobTeams(job).some((t) => t.league === opts.league) : job.league === opts.league)) return false
     if (opts.source && (job.ats || job.platform) !== opts.source) return false
     if (opts.remoteOnly && !/remote/i.test(job.location || '')) return false
-    if (search && ![job.title, job.company, job.team, job.location].join(' ').toLowerCase().includes(search)) return false
+    if (search && ![job.title, job.company, job.team, ...jobTeams(job).map((t) => t.team), job.location].join(' ').toLowerCase().includes(search)) return false
     return true
   }).sort((a, b) => compareJobs(a, b, opts.sort))
 }
@@ -93,7 +104,19 @@ export function safeJobUrl(value) {
 
 // Bounded keyset pagination. Metadata only; descriptions are loaded on demand.
 // Rows beyond the first PostgREST page participate in filters and sorting.
-export async function fetchAllJobRows({ url, key, table, columns, signal, fetchImpl = fetch, onProgress }) {
+// A listing observed in a completed row fetch has evidence of presence even
+// when inventory completeness does not authorize closing any other listing.
+export function observedJob(job, now = Date.now()) {
+  const stamp = Date.parse(job.last_seen_at)
+  const recent = Number.isFinite(stamp) && stamp >= now - 86400000 && stamp <= now + 300000
+  const state = job.retention_hold === true ? 'retention_hold'
+    : job.is_active === false ? 'closed'
+    : job.is_active === true && recent ? 'observed_open' : 'unconfirmed'
+  // Tri-state is for the display copy only. Never persist this object.
+  return { ...job, opening_state: state, is_active: state === 'observed_open' ? true : state === 'closed' ? false : null }
+}
+
+export async function fetchAllJobRows({ url, key, table, columns, signal = undefined, fetchImpl = fetch, onProgress = undefined, activeOnly = undefined }) {
   if (!['jobs', 'robotics_jobs', 'tech_jobs', 'team_jobs'].includes(table)) throw new Error('Unknown jobs table')
   if (!url || !key) throw new Error('Jobs data is not configured')
   const rows = [], ids = new Set(), controller = new AbortController()
@@ -103,8 +126,9 @@ export async function fetchAllJobRows({ url, key, table, columns, signal, fetchI
   const timer = setTimeout(cancel, 180000)
   let cursor = null
   try {
-    for (let page = 0; page < 100; page++) {
+    for (;;) {
       const params = new URLSearchParams({ select: columns, order: 'id.asc', limit: '1000' })
+      if (activeOnly === true) params.set('is_active', 'eq.true')
       if (cursor !== null) params.set('id', `gt.${cursor}`)
       const response = await fetchImpl(`${url.replace(/\/+$/, '')}/rest/v1/${table}?${params}`, {
         headers: { apikey: key, Authorization: `Bearer ${key}` }, signal: controller.signal,
@@ -117,13 +141,15 @@ export async function fetchAllJobRows({ url, key, table, columns, signal, fetchI
         if (!ids.has(job.id)) { rows.push(job); ids.add(job.id) }
       }
       onProgress?.(rows.length)
-      // A page shorter than the 1,000 asked for is the last one (one request fewer, and no failure at 99,001 rows).
-      if (batch.length < 1000) return rows
+      if (batch.length === 0) {
+        if (activeOnly === undefined) return rows
+        const now = Date.now()
+        return rows.map(job => observedJob(job, now))
+      }
       const next = batch.at(-1).id
-      if (String(next) === String(cursor)) throw new Error('Jobs pagination stopped advancing')
+      if (cursor !== null && (!(Number(next) > Number(cursor)) || !Number.isSafeInteger(Number(next)))) throw new Error('Jobs pagination stopped advancing')
       cursor = next
     }
-    throw new Error('Jobs data exceeded the pagination safety limit; refresh or narrow the source')
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', cancel)
