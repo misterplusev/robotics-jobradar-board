@@ -19,7 +19,7 @@
  <select id=st><option value="">active + closed</option><option value="1" selected>active only</option><option value="0">closed only</option></select>
  <label>Sort <select id=sort><option value="newest">Newest posted first</option><option value="oldest">Oldest posted first</option><option value="company">Company A–Z</option><option value="title">Title A–Z</option><option value="location">Location A–Z</option></select></label>
  <label>Start with <select id=limit><option>100</option><option>200</option><option>500</option><option value="all">All</option></select></label>
- <label><input type=checkbox id=international> Include international &amp; unspecified locations</label>
+ <label><input type=checkbox id=international checked> Include international &amp; unspecified locations</label>
  <label><input type=checkbox id=rem> remote only</label>
  <label title="Hides postings from pure-software companies (Databricks, OpenAI, Stripe, Anthropic, Airbnb, Coinbase, Robinhood, Ramp, Figma) and the Figure Lending mortgage board. These boards are scraped as seed sources but are not robotics employers."><input type=checkbox id=offtopic checked> hide off-topic</label>
  </div>
@@ -33,7 +33,7 @@
 <script type="module">
 import { jobCardMarkup, wireJobDetails, wireCompanyScroll } from './standalone-ui.mjs';
 import { compareJobs, jobGeography, postedLabel, initialVisibleCount, nextVisibleCount, fetchAllJobRows } from './job-board-core.mjs';
-const SB_URL="https://alxgteasytezekyunyjk.supabase.co", SB_ANON="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFseGd0ZWFzeXRlemVreXVueWprIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ5NDg0NzgsImV4cCI6MjA5MDUyNDQ3OH0.jpeiWLBepn1O1BeDFJMaM28iWxwRgMA0zIckit6g4Cc", POLL="hourly";
+const SB_URL="https://alxgteasytezekyunyjk.supabase.co", SB_ANON="sb_publishable_ANO9QUU33XBC7uhDVStcxQ_yJZpCJ3g", POLL="hourly";
 const international=document.getElementById('international'), limit=document.getElementById('limit'), sort=document.getElementById('sort'), more=document.getElementById('more');
 let shown=100, matching=0, observer;
 let DATA=[], sortK="posted_at", asc=false, COMP=new Set();
